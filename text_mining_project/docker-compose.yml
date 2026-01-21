@@ -1,0 +1,115 @@
+version: '3.8'
+
+services:
+  # Frontend service
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "80:80"
+    depends_on:
+      - api
+    networks:
+      - appnet
+    restart: unless-stopped
+    environment:
+      - API_URL=http://api:8000
+
+  # API service
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      - SPARK_INFER_URL=http://spark-inference:9000
+      - DL_MODEL_PATH=/models/dl/model.pt
+      - ML_MODEL_PATH=/models/ml_spark
+    volumes:
+      - ./models:/models:ro
+      - ./data_uploads:/data_uploads
+    depends_on:
+      - spark-inference
+    networks:
+      - appnet
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # Spark Master service
+  spark-master:
+    image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
+    container_name: spark-master
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master"]
+    environment:
+      - SPARK_NO_DAEMONIZE=true
+    ports:
+      - "7077:7077"
+      - "8082:8080"
+    networks:
+      - appnet
+    restart: unless-stopped
+
+  # Spark Worker service
+  spark-worker:
+    image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
+    container_name: spark-worker
+    depends_on:
+      - spark-master
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077"]
+    environment:
+      - SPARK_NO_DAEMONIZE=true
+    ports:
+      - "8081:8081"
+    networks:
+      - appnet
+    restart: unless-stopped
+
+  # Spark Inference service (Flask API for ML predictions)
+  spark-inference:
+    build:
+      context: ./spark
+      dockerfile: Dockerfile
+    container_name: spark-inference
+    depends_on:
+      - spark-master
+      - spark-worker
+    ports:
+      - "9000:9000"
+    volumes:
+      - ./models/ml_spark:/opt/models/ml_spark:ro
+    networks:
+      - appnet
+    restart: unless-stopped
+    environment:
+      - SPARK_MASTER_URL=local[*]
+
+  # Optional: Trainer service for model retraining
+  trainer:
+    build:
+      context: ./trainer
+      dockerfile: Dockerfile
+    volumes:
+      - ./data:/data
+      - ./models:/models
+      - ./notebooks:/notebooks
+    networks:
+      - appnet
+    profiles:
+      - training
+    environment:
+      - PYTHONUNBUFFERED=1
+
+networks:
+  appnet:
+    driver: bridge
+
+volumes:
+  models:
+  data_uploads:
